@@ -28,9 +28,79 @@ refuses to answer instead of guessing.
 Python 3.12, FastAPI, PostgreSQL 17 + pgvector, SQLAlchemy, Alembic, Ollama (Qwen3 4B,
 BGE-M3), Streamlit, Pytest, Docker Compose.
 
+
 ## Setup
 
-_Coming soon._
+### Prerequisites
+
+- Docker Desktop with Docker Compose
+- Git
+
+### 1. Clone the repository
+
+```bash
+git clone <repository-url>
+cd enterprise-knowledge-assistant
+```
+
+### 2. Configure environment variables
+
+Create a local `.env` file from the example:
+
+```bash
+cp .env.example .env
+```
+
+On Windows PowerShell, use:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Update the default values in `.env`, especially:
+
+- `POSTGRES_PASSWORD`
+- `JWT_SECRET`
+
+Use strong, locally generated values. Never commit the `.env` file.
+
+### 3. Start the application
+
+Build the API image and start the services:
+
+```bash
+docker compose up -d --build
+```
+
+This starts:
+
+- PostgreSQL 17 with the pgvector extension
+- FastAPI backend
+
+### 4. Verify the application
+
+Check the running containers:
+
+```bash
+docker compose ps
+```
+
+Check the API health endpoint:
+
+`http://localhost:8000/health`
+
+Interactive API documentation is available at:
+
+`http://localhost:8000/docs`
+
+### 5. Stop the application
+
+```bash
+docker compose down
+```
+
+Database data is persisted in a Docker volume and is not deleted when the services are stopped.
+
 
 ## Limitations
 
