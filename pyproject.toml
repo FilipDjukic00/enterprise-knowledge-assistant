@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enterprise-knowledge-assistant"
+version = "0.1.0"
+description = "Secure, permission-aware RAG application over internal company documents."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi~=0.166.0",
+    "uvicorn[standard]~=0.56.0",
+    "pydantic>=2.14,<3",
+    "pydantic-settings>=2.16,<3",
+    "python-multipart~=0.0.34",
+    "SQLAlchemy>=2.1,<3",
+    "psycopg[binary]>=3.3,<4",
+    "pgvector>=0.5.1,<0.6",
+    "pypdf>=7.3,<8",
+    "ollama>=0.6.5,<0.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2,<10",
+    "httpx>=0.29,<0.30",
+    "ruff>=0.8",
+]
+# Planned for v0.2 (corrective RAG workflow); not needed for the MVP.
+agent = [
+    "langgraph>=1.3,<2",
+    "langchain-core>=1.9,<2",
+    "langchain-ollama>=1.2,<2",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/W: style errors, F: unused imports/variables, I: import sorting,
+# B: likely bugs, UP: modern Python syntax
+select = ["E", "W", "F", "I", "B", "UP"]
