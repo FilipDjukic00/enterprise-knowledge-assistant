@@ -25,7 +25,7 @@ dependencies = [
 dev = [
     "pytest>=9.2,<10",
     "httpx>=0.29,<0.30",
-    "ruff>=0.8",
+    "ruff>=0.17,<0.18",
 ]
 # Planned for v0.2 (corrective RAG workflow); not needed for the MVP.
 agent = [
