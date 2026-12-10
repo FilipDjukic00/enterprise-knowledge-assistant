@@ -1,0 +1,23 @@
+﻿# Backend and API
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+python-multipart
+
+# Database
+sqlalchemy
+psycopg[binary]
+pgvector
+
+# AI and Agentic RAG
+langgraph
+langchain-core
+langchain-ollama
+
+# Document processing
+pypdf
+
+# Testing
+pytest
+httpx
