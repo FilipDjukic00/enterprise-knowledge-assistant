@@ -19,6 +19,7 @@ dependencies = [
     "pgvector>=0.5.1,<0.6",
     "pypdf>=7.3,<8",
     "ollama>=0.6.5,<0.7",
+    "alembic>=1.14,<2",
 ]
 
 [project.optional-dependencies]
