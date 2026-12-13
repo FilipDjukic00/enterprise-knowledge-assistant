@@ -4,25 +4,25 @@ from alembic import context
 
 from app.db import models  # noqa: F401
 from app.db.base import Base
-from app.db.session import engine
+from app.db.session import get_engine
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Models metadata will be connected here in the next step.
 target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
-    url = engine.url.render_as_string(hide_password=False)
+    url = get_engine().url
 
     context.configure(
         url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        compare_type=True,
     )
 
     with context.begin_transaction():
@@ -30,10 +30,13 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    with engine.connect() as connection:
+    connectable = get_engine()
+
+    with connectable.connect() as connection:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
+            compare_type=True,
         )
 
         with context.begin_transaction():

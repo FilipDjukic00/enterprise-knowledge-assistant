@@ -1,33 +1,44 @@
 from collections.abc import Generator
+from functools import lru_cache
 
 from sqlalchemy import create_engine
+from sqlalchemy.engine import URL, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
 
-settings = get_settings()
 
-DATABASE_URL = (
-    f"postgresql+psycopg://{settings.postgres_user}:"
-    f"{settings.postgres_password}@{settings.postgres_host}:"
-    f"{settings.postgres_port}/{settings.postgres_db}"
-)
+@lru_cache
+def get_engine() -> Engine:
+    settings = get_settings()
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-)
+    database_url = URL.create(
+        drivername="postgresql+psycopg",
+        username=settings.postgres_user,
+        password=settings.postgres_password,
+        host=settings.postgres_host,
+        port=settings.postgres_port,
+        database=settings.postgres_db,
+    )
 
-SessionLocal = sessionmaker(
-    bind=engine,
-    class_=Session,
-    autocommit=False,
-    autoflush=False,
-)
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+    )
+
+
+@lru_cache
+def get_session_factory() -> sessionmaker[Session]:
+    return sessionmaker(
+        bind=get_engine(),
+        class_=Session,
+        autocommit=False,
+        autoflush=False,
+    )
 
 
 def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
+    db = get_session_factory()()
     try:
         yield db
     finally:
