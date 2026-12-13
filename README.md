@@ -39,7 +39,7 @@ BGE-M3), Streamlit, Pytest, Docker Compose.
 ### 1. Clone the repository
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/FilipDjukic00/enterprise-knowledge-assistant.git
 cd enterprise-knowledge-assistant
 ```
 
