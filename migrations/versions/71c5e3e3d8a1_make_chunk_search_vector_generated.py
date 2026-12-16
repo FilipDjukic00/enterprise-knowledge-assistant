@@ -1,9 +1,8 @@
 """Make chunk search vector generated."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
-
 
 revision: str = "71c5e3e3d8a1"
 down_revision = "82408414e71f"
