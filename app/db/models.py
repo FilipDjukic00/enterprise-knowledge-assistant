@@ -1,5 +1,5 @@
 from datetime import datetime
-
+from sqlalchemy import Computed
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     ARRAY,
@@ -91,7 +91,10 @@ class Chunk(Base):
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
 
     # PostgreSQL full-text search representation.
-    search_vector: Mapped[str | None] = mapped_column(TSVECTOR, nullable=True)
+    search_vector: Mapped[str | None] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('english'::regconfig, content)", persisted=True),
+    )
 
     document: Mapped["Document"] = relationship(back_populates="chunks")
 

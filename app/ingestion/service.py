@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Chunk, Document
 from app.ingestion.chunker import chunk_pages
+from app.ingestion.embedding_service import generate_embeddings
 from app.ingestion.pdf_loader import extract_pdf_pages
 
 
@@ -35,7 +36,7 @@ def ingest_pdf(
     category: str,
     allowed_roles: list[str],
 ) -> Document:
-    """Extract, chunk, and save a PDF document and its chunks."""
+    """Extract, chunk, embed, and save a PDF document."""
     path = Path(pdf_path)
 
     if not path.is_file():
@@ -55,6 +56,8 @@ def ingest_pdf(
         if not chunks:
             raise EmptyPDFError(f"No extractable text found in PDF: {path.name}")
 
+        embeddings = generate_embeddings([chunk.content for chunk in chunks])
+
         document = Document(
             title=title,
             filename=path.name,
@@ -62,6 +65,7 @@ def ingest_pdf(
             storage_path=str(path.resolve()),
             checksum=checksum,
             allowed_roles=allowed_roles,
+            status="ready",
         )
 
         document.chunks = [
@@ -69,8 +73,9 @@ def ingest_pdf(
                 chunk_index=chunk.chunk_index,
                 page_number=chunk.page_number,
                 content=chunk.content,
+                embedding=embedding,
             )
-            for chunk in chunks
+            for chunk, embedding in zip(chunks, embeddings, strict=True)
         ]
 
         db.add(document)
