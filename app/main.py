@@ -5,6 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.api.routes import router
 from app.db.session import get_db
 
 app = FastAPI(
@@ -12,6 +13,7 @@ app = FastAPI(
     description="Secure, permission-aware RAG over internal company documents.",
     version="0.1.0",
 )
+app.include_router(router)
 
 
 @app.get("/")
