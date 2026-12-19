@@ -35,6 +35,7 @@ def ingest_pdf(
     title: str,
     category: str,
     allowed_roles: list[str],
+    original_filename: str | None = None,
 ) -> Document:
     """Extract, chunk, embed, and save a PDF document."""
     path = Path(pdf_path)
@@ -60,7 +61,7 @@ def ingest_pdf(
 
         document = Document(
             title=title,
-            filename=path.name,
+            filename=original_filename or path.name,
             category=category,
             storage_path=str(path.resolve()),
             checksum=checksum,

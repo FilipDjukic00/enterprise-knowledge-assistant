@@ -38,3 +38,17 @@ def get_current_user(
         raise credentials_exception
 
     return user
+
+
+def get_current_admin(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Return the authenticated user if they have the Admin role."""
+
+    if current_user.role.name != "Admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges required.",
+        )
+
+    return current_user

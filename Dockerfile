@@ -14,7 +14,10 @@ COPY migrations ./migrations
 
 RUN pip install --no-cache-dir .
 
-RUN useradd --create-home appuser
+RUN useradd --create-home appuser \
+    && mkdir -p /app/storage/documents \
+    && chown -R appuser:appuser /app/storage
+
 USER appuser
 
 EXPOSE 8000

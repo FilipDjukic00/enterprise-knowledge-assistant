@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -187,3 +188,224 @@ def test_ask_rejects_inactive_user(
     )
 
     assert response.status_code == 401
+
+
+def test_upload_document_succeeds_for_admin(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        email="admin@fincore.local",
+        role_name="Admin",
+    )
+    create_test_user(
+        db_session,
+        email="employee@fincore.local",
+        role_name="Employee",
+    )
+
+    access_token = create_access_token(admin.id)
+
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(
+            documents_storage_path=tmp_path,
+            max_upload_size_bytes=10 * 1024 * 1024,
+        ),
+    )
+
+    def mock_ingest_pdf(**kwargs):
+        assert kwargs["title"] == "Credit Risk Policy"
+        assert kwargs["category"] == "Risk Management"
+        assert kwargs["allowed_roles"] == ["Employee"]
+        assert kwargs["original_filename"] == "credit_policy.pdf"
+        assert kwargs["pdf_path"].is_file()
+
+        return SimpleNamespace(
+            id=1,
+            title="Credit Risk Policy",
+            filename="credit_policy.pdf",
+            category="Risk Management",
+            allowed_roles=["Employee"],
+            status="ready",
+        )
+
+    monkeypatch.setattr(routes, "ingest_pdf", mock_ingest_pdf)
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        headers={"Authorization": f"Bearer {access_token}"},
+        files={
+            "file": (
+                "credit_policy.pdf",
+                b"%PDF-1.4 test PDF content",
+                "application/pdf",
+            )
+        },
+        data={
+            "title": "Credit Risk Policy",
+            "category": "Risk Management",
+            "allowed_roles": "Employee",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "id": 1,
+        "title": "Credit Risk Policy",
+        "filename": "credit_policy.pdf",
+        "category": "Risk Management",
+        "allowed_roles": ["Employee"],
+        "status": "ready",
+    }
+
+    uploaded_files = list(tmp_path.glob("*.pdf"))
+    assert len(uploaded_files) == 1
+
+
+@pytest.mark.parametrize("role_name", ["Employee", "Risk Analyst"])
+def test_upload_document_rejects_non_admin_users(
+    client: TestClient,
+    db_session: Session,
+    role_name: str,
+) -> None:
+    user = create_test_user(
+        db_session,
+        email=f"{role_name.lower().replace(' ', '.')}@fincore.local",
+        role_name=role_name,
+    )
+    access_token = create_access_token(user.id)
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        headers={"Authorization": f"Bearer {access_token}"},
+        files={
+            "file": (
+                "document.pdf",
+                b"%PDF-1.4 test PDF content",
+                "application/pdf",
+            )
+        },
+        data={
+            "title": "Test Document",
+            "category": "Testing",
+            "allowed_roles": "Employee",
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_upload_document_rejects_unauthenticated_request(
+    client: TestClient,
+) -> None:
+    response = client.post(
+        "/api/v1/documents/upload",
+        files={
+            "file": (
+                "document.pdf",
+                b"%PDF-1.4 test PDF content",
+                "application/pdf",
+            )
+        },
+        data={
+            "title": "Test Document",
+            "category": "Testing",
+            "allowed_roles": "Employee",
+        },
+    )
+
+    assert response.status_code == 401
+
+
+def test_upload_document_rejects_invalid_pdf(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        role_name="Admin",
+    )
+    access_token = create_access_token(admin.id)
+
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(
+            documents_storage_path=tmp_path,
+            max_upload_size_bytes=10 * 1024 * 1024,
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        headers={"Authorization": f"Bearer {access_token}"},
+        files={
+            "file": (
+                "document.pdf",
+                b"This is not a PDF file.",
+                "application/pdf",
+            )
+        },
+        data={
+            "title": "Test Document",
+            "category": "Testing",
+            "allowed_roles": "Employee",
+        },
+    )
+
+    assert response.status_code == 400
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_upload_document_rejects_oversized_file(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        role_name="Admin",
+    )
+    employee_role = db_session.scalar(select(Role).where(Role.name == "Employee"))
+
+    if employee_role is None:
+        db_session.add(Role(name="Employee"))
+        db_session.flush()
+        access_token = create_access_token(admin.id)
+
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(
+            documents_storage_path=tmp_path,
+            max_upload_size_bytes=10,
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        headers={"Authorization": f"Bearer {access_token}"},
+        files={
+            "file": (
+                "document.pdf",
+                b"%PDF-1.4 content larger than limit",
+                "application/pdf",
+            )
+        },
+        data={
+            "title": "Credit Risk Policy",
+            "category": "Risk Management",
+            "allowed_roles": "Employee",
+        },
+    )
+    print(response.json())
+    assert response.status_code == 413
+    assert list(tmp_path.iterdir()) == []
