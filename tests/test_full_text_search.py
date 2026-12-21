@@ -177,6 +177,7 @@ def test_full_text_search_isolates_organizations(db_session, test_organization):
     assert len(results) == 1
     assert "organization a" in results[0][0].content.lower()
 
+
 def test_full_text_search_rejects_empty_query(db_session, test_organization):
     with pytest.raises(ValueError, match="cannot be empty"):
         full_text_search(

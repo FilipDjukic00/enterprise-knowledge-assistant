@@ -317,6 +317,7 @@ def test_hybrid_search_isolates_organizations(db_session, test_organization):
     assert len(results) == 1
     assert "organization a" in results[0][0].content.lower()
 
+
 def test_hybrid_search_respects_limit(db_session, test_organization):
     create_document(
         db_session,
