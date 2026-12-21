@@ -21,3 +21,5 @@ Thumbs.db
 # Local data and logs
 *.log
 data/uploads/
+
+*.dump
