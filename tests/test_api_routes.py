@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api import routes
 from app.core.security import create_access_token, hash_password
-from app.db.models import Role, User
+from app.db.models import Organization, Role, User
 from app.db.session import get_db
 from app.main import app
 
@@ -29,10 +30,12 @@ def client(db_session: Session) -> Generator[TestClient, None, None]:
 
 def create_test_user(
     db_session: Session,
+    organization_id: int,
     email: str = "test@fincore.local",
     role_name: str = "Employee",
     is_active: bool = True,
     password: str = "TestPassword123!",
+    full_name: str = "Test User",
 ) -> User:
     role = db_session.scalar(select(Role).where(Role.name == role_name))
 
@@ -43,8 +46,10 @@ def create_test_user(
 
     user = User(
         email=email,
+        full_name=full_name,
         password_hash=hash_password(password),
         role_id=role.id,
+        organization_id=organization_id,
         is_active=is_active,
     )
     db_session.add(user)
@@ -56,8 +61,12 @@ def create_test_user(
 def test_login_returns_access_token(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
 ) -> None:
-    create_test_user(db_session)
+    create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+    )
 
     response = client.post(
         "/api/v1/auth/login",
@@ -75,8 +84,12 @@ def test_login_returns_access_token(
 def test_login_rejects_incorrect_password(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
 ) -> None:
-    create_test_user(db_session)
+    create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+    )
 
     response = client.post(
         "/api/v1/auth/login",
@@ -115,10 +128,12 @@ def test_ask_rejects_invalid_token(
 def test_ask_uses_authenticated_user_role(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     user = create_test_user(
         db_session,
+        organization_id=test_organization.id,
         role_name="Risk Analyst",
     )
     access_token = create_access_token(user.id)
@@ -165,7 +180,9 @@ def test_ask_uses_authenticated_user_role(
             "page_number": 3,
         }
     ]
+
     assert rag_call["user_role"] == "Risk Analyst"
+    assert rag_call["organization_id"] == test_organization.id
     assert rag_call["db"] is db_session
     assert rag_call["question"] == "What is the credit policy?"
 
@@ -173,9 +190,11 @@ def test_ask_uses_authenticated_user_role(
 def test_ask_rejects_inactive_user(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
 ) -> None:
     user = create_test_user(
         db_session,
+        organization_id=test_organization.id,
         email="inactive@fincore.local",
         is_active=False,
     )
@@ -193,16 +212,19 @@ def test_ask_rejects_inactive_user(
 def test_upload_document_succeeds_for_admin(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     admin = create_test_user(
         db_session,
+        organization_id=test_organization.id,
         email="admin@fincore.local",
         role_name="Admin",
     )
     create_test_user(
         db_session,
+        organization_id=test_organization.id,
         email="employee@fincore.local",
         role_name="Employee",
     )
@@ -222,6 +244,7 @@ def test_upload_document_succeeds_for_admin(
         assert kwargs["title"] == "Credit Risk Policy"
         assert kwargs["category"] == "Risk Management"
         assert kwargs["allowed_roles"] == ["Employee"]
+        assert kwargs["organization_id"] == test_organization.id
         assert kwargs["original_filename"] == "credit_policy.pdf"
         assert kwargs["pdf_path"].is_file()
 
@@ -263,18 +286,21 @@ def test_upload_document_succeeds_for_admin(
         "status": "ready",
     }
 
-    uploaded_files = list(tmp_path.glob("*.pdf"))
+    uploaded_files = list(tmp_path.rglob("*.pdf"))
     assert len(uploaded_files) == 1
+    assert uploaded_files[0].parent.name == str(test_organization.id)
 
 
 @pytest.mark.parametrize("role_name", ["Employee", "Risk Analyst"])
 def test_upload_document_rejects_non_admin_users(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
     role_name: str,
 ) -> None:
     user = create_test_user(
         db_session,
+        organization_id=test_organization.id,
         email=f"{role_name.lower().replace(' ', '.')}@fincore.local",
         role_name=role_name,
     )
@@ -325,11 +351,13 @@ def test_upload_document_rejects_unauthenticated_request(
 def test_upload_document_rejects_invalid_pdf(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     admin = create_test_user(
         db_session,
+        organization_id=test_organization.id,
         role_name="Admin",
     )
     access_token = create_access_token(admin.id)
@@ -367,19 +395,23 @@ def test_upload_document_rejects_invalid_pdf(
 def test_upload_document_rejects_oversized_file(
     client: TestClient,
     db_session: Session,
+    test_organization: Organization,
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     admin = create_test_user(
         db_session,
+        organization_id=test_organization.id,
         role_name="Admin",
     )
+
     employee_role = db_session.scalar(select(Role).where(Role.name == "Employee"))
 
     if employee_role is None:
         db_session.add(Role(name="Employee"))
         db_session.flush()
-        access_token = create_access_token(admin.id)
+
+    access_token = create_access_token(admin.id)
 
     monkeypatch.setattr(
         routes,
@@ -406,6 +438,8 @@ def test_upload_document_rejects_oversized_file(
             "allowed_roles": "Employee",
         },
     )
-    print(response.json())
+
     assert response.status_code == 413
-    assert list(tmp_path.iterdir()) == []
+    organization_path = tmp_path / str(test_organization.id)
+    assert organization_path.exists()
+    assert list(organization_path.iterdir()) == []

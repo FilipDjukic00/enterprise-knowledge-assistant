@@ -23,6 +23,7 @@ def answer_question(
     db: Session,
     question: str,
     user_role: str,
+    organization_id: int,
     limit: int = 5,
 ) -> RAGResponse:
     """Generate an answer using permission-filtered retrieved documents."""
@@ -46,6 +47,7 @@ def answer_question(
         query_embedding=query_embedding,
         user_role=user_role,
         limit=limit,
+        organization_id=organization_id,
     )
 
     # 3. Refuse to generate an answer if no sources were found.

@@ -54,6 +54,7 @@ def test_answer_question_returns_answer_and_sources(
         db=MagicMock(),
         question="What is the credit policy?",
         user_role="Employee",
+        organization_id=7,
     )
 
     assert isinstance(result, RAGResponse)
@@ -70,12 +71,13 @@ def test_answer_question_generates_query_embedding(
         db=MagicMock(),
         question="  What is the credit policy?  ",
         user_role="Employee",
+        organization_id=7,
     )
 
     dependencies["generate_embeddings"].assert_called_once_with(["What is the credit policy?"])
 
 
-def test_answer_question_calls_hybrid_search_with_user_role(
+def test_answer_question_calls_hybrid_search_with_user_role_and_organization(
     mock_rag_dependencies,
 ):
     dependencies, _ = mock_rag_dependencies
@@ -85,6 +87,7 @@ def test_answer_question_calls_hybrid_search_with_user_role(
         db=db,
         question="What is the credit policy?",
         user_role="Risk Analyst",
+        organization_id=7,
         limit=3,
     )
 
@@ -93,6 +96,7 @@ def test_answer_question_calls_hybrid_search_with_user_role(
         query="What is the credit policy?",
         query_embedding=[0.1] * 1024,
         user_role="Risk Analyst",
+        organization_id=7,
         limit=3,
     )
 
@@ -106,6 +110,7 @@ def test_answer_question_builds_context_and_prompt(
         db=MagicMock(),
         question="What is the credit policy?",
         user_role="Employee",
+        organization_id=7,
     )
 
     dependencies["build_context"].assert_called_once_with([("chunk", 0.02)])
@@ -125,6 +130,7 @@ def test_answer_question_calls_llm_with_constructed_messages(
         db=MagicMock(),
         question="What is the credit policy?",
         user_role="Employee",
+        organization_id=7,
     )
 
     dependencies["generate_answer"].assert_called_once_with(
@@ -142,6 +148,7 @@ def test_answer_question_returns_insufficient_information_when_no_results(
         db=MagicMock(),
         question="What is the credit policy?",
         user_role="Employee",
+        organization_id=7,
     )
 
     assert result.answer == INSUFFICIENT_INFORMATION
@@ -158,6 +165,7 @@ def test_answer_question_rejects_empty_question():
             db=MagicMock(),
             question="   ",
             user_role="Employee",
+            organization_id=7,
         )
 
 
@@ -167,4 +175,5 @@ def test_answer_question_rejects_empty_user_role():
             db=MagicMock(),
             question="What is the credit policy?",
             user_role="   ",
+            organization_id=7,
         )

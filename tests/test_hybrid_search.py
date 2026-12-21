@@ -2,7 +2,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.db.models import Chunk, Document
+from app.db.models import Chunk, Document, Organization
 from app.ingestion.embedding_service import EMBEDDING_DIMENSION
 from app.retrieval.service import (
     full_text_search,
@@ -19,6 +19,7 @@ def make_embedding(first_value: float, second_value: float = 0.0) -> list[float]
 
 def create_document(
     db_session,
+    organization_id: int,
     title: str,
     allowed_roles: list[str],
     chunks_data: list[tuple[str, list[float] | None]],
@@ -26,6 +27,7 @@ def create_document(
     """Create a document with chunks for hybrid search tests."""
 
     document = Document(
+        organization_id=organization_id,
         title=title,
         filename=f"{title.lower().replace(' ', '_')}.pdf",
         category="test",
@@ -54,9 +56,10 @@ def create_document(
     return chunks
 
 
-def test_hybrid_search_combines_vector_and_full_text_results(db_session):
+def test_hybrid_search_combines_vector_and_full_text_results(db_session, test_organization):
     create_document(
         db_session,
+        test_organization.id,
         "Hybrid Combination Test",
         ["Employee"],
         [
@@ -71,12 +74,14 @@ def test_hybrid_search_combines_vector_and_full_text_results(db_session):
         query="credit risk",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
     )
 
     vector_results = vector_search(
         db_session,
         make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
         limit=20,
     )
 
@@ -84,6 +89,7 @@ def test_hybrid_search_combines_vector_and_full_text_results(db_session):
         db_session,
         "credit risk",
         user_role="Employee",
+        organization_id=test_organization.id,
         limit=20,
     )
 
@@ -96,9 +102,10 @@ def test_hybrid_search_combines_vector_and_full_text_results(db_session):
     assert actual_ids == expected_ids
 
 
-def test_hybrid_search_ranks_chunks_found_by_both_searches_higher(db_session):
+def test_hybrid_search_ranks_chunks_found_by_both_searches_higher(db_session, test_organization):
     chunks = create_document(
         db_session,
+        test_organization.id,
         "RRF Ranking Test",
         ["Employee"],
         [
@@ -113,6 +120,7 @@ def test_hybrid_search_ranks_chunks_found_by_both_searches_higher(db_session):
         query="credit risk",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
     )
 
     vector_ids = {
@@ -121,6 +129,7 @@ def test_hybrid_search_ranks_chunks_found_by_both_searches_higher(db_session):
             db_session,
             make_embedding(1.0),
             user_role="Employee",
+            organization_id=test_organization.id,
             limit=20,
         )
     }
@@ -131,6 +140,7 @@ def test_hybrid_search_ranks_chunks_found_by_both_searches_higher(db_session):
             db_session,
             "credit risk",
             user_role="Employee",
+            organization_id=test_organization.id,
             limit=20,
         )
     }
@@ -142,9 +152,10 @@ def test_hybrid_search_ranks_chunks_found_by_both_searches_higher(db_session):
     assert results[0][0].id == chunks[0].id
 
 
-def test_hybrid_search_calculates_rrf_scores(db_session):
+def test_hybrid_search_calculates_rrf_scores(db_session, test_organization):
     create_document(
         db_session,
+        test_organization.id,
         "RRF Score Test",
         ["Employee"],
         [
@@ -157,6 +168,7 @@ def test_hybrid_search_calculates_rrf_scores(db_session):
         db_session,
         make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
         limit=20,
     )
 
@@ -164,6 +176,7 @@ def test_hybrid_search_calculates_rrf_scores(db_session):
         db_session,
         "credit risk",
         user_role="Employee",
+        organization_id=test_organization.id,
         limit=20,
     )
 
@@ -178,15 +191,19 @@ def test_hybrid_search_calculates_rrf_scores(db_session):
         query="credit risk",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
     )
 
     for chunk, score in results:
         assert score == pytest.approx(expected_scores[chunk.id])
 
 
-def test_hybrid_search_returns_results_when_only_vector_search_matches(db_session):
+def test_hybrid_search_returns_results_when_only_vector_search_matches(
+    db_session, test_organization
+):
     create_document(
         db_session,
+        test_organization.id,
         "Vector Only Test",
         ["Employee"],
         [
@@ -200,15 +217,17 @@ def test_hybrid_search_returns_results_when_only_vector_search_matches(db_sessio
         query="nonexistent terminology",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
     )
 
     assert len(results) == 2
     assert all(score > 0 for _, score in results)
 
 
-def test_hybrid_search_returns_results_when_only_full_text_matches(db_session):
+def test_hybrid_search_returns_results_when_only_full_text_matches(db_session, test_organization):
     create_document(
         db_session,
+        test_organization.id,
         "Full Text Only Test",
         ["Employee"],
         [
@@ -222,15 +241,17 @@ def test_hybrid_search_returns_results_when_only_full_text_matches(db_session):
         query="credit risk",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
     )
 
     assert len(results) == 2
     assert all(score > 0 for _, score in results)
 
 
-def test_hybrid_search_excludes_unauthorized_documents(db_session):
+def test_hybrid_search_excludes_unauthorized_documents(db_session, test_organization):
     create_document(
         db_session,
+        test_organization.id,
         "Employee Document",
         ["Employee"],
         [
@@ -240,6 +261,7 @@ def test_hybrid_search_excludes_unauthorized_documents(db_session):
 
     create_document(
         db_session,
+        test_organization.id,
         "Risk Analyst Document",
         ["Risk Analyst"],
         [
@@ -252,15 +274,53 @@ def test_hybrid_search_excludes_unauthorized_documents(db_session):
         query="credit risk",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
     )
 
     assert len(results) == 1
     assert results[0][0].content == "Credit risk management."
 
 
-def test_hybrid_search_respects_limit(db_session):
+def test_hybrid_search_isolates_organizations(db_session, test_organization):
+    other_organization = Organization(name="Other Test Organization")
+    db_session.add(other_organization)
+    db_session.flush()
+
     create_document(
         db_session,
+        test_organization.id,
+        "Organization A Document",
+        ["Employee"],
+        [
+            ("Credit risk policy for organization A.", make_embedding(1.0)),
+        ],
+    )
+
+    create_document(
+        db_session,
+        other_organization.id,
+        "Organization B Document",
+        ["Employee"],
+        [
+            ("Credit risk policy for organization B.", make_embedding(1.0)),
+        ],
+    )
+
+    results = hybrid_search(
+        db_session,
+        query="credit risk",
+        query_embedding=make_embedding(1.0),
+        user_role="Employee",
+        organization_id=test_organization.id,
+    )
+
+    assert len(results) == 1
+    assert "organization a" in results[0][0].content.lower()
+
+def test_hybrid_search_respects_limit(db_session, test_organization):
+    create_document(
+        db_session,
+        test_organization.id,
         "Hybrid Limit Test",
         ["Employee"],
         [
@@ -275,53 +335,60 @@ def test_hybrid_search_respects_limit(db_session):
         query="credit risk",
         query_embedding=make_embedding(1.0),
         user_role="Employee",
+        organization_id=test_organization.id,
         limit=2,
     )
 
     assert len(results) == 2
 
 
-def test_hybrid_search_rejects_empty_query(db_session):
+def test_hybrid_search_rejects_empty_query(db_session, test_organization):
     with pytest.raises(ValueError, match="cannot be empty"):
         hybrid_search(
             db_session,
             query="   ",
             query_embedding=make_embedding(1.0),
             user_role="Employee",
+            organization_id=test_organization.id,
         )
 
 
 @pytest.mark.parametrize("limit", [0, -1])
-def test_hybrid_search_rejects_invalid_limit(db_session, limit):
+def test_hybrid_search_rejects_invalid_limit(db_session, test_organization, limit):
     with pytest.raises(ValueError, match="greater than zero"):
         hybrid_search(
             db_session,
             query="credit risk",
             query_embedding=make_embedding(1.0),
             user_role="Employee",
+            organization_id=test_organization.id,
             limit=limit,
         )
 
 
 @pytest.mark.parametrize("candidate_limit", [0, -1])
-def test_hybrid_search_rejects_invalid_candidate_limit(db_session, candidate_limit):
+def test_hybrid_search_rejects_invalid_candidate_limit(
+    db_session, test_organization, candidate_limit
+):
     with pytest.raises(ValueError, match="Candidate limit"):
         hybrid_search(
             db_session,
             query="credit risk",
             query_embedding=make_embedding(1.0),
             user_role="Employee",
+            organization_id=test_organization.id,
             candidate_limit=candidate_limit,
         )
 
 
 @pytest.mark.parametrize("rrf_k", [0, -1, 1.5, True])
-def test_hybrid_search_rejects_invalid_rrf_constant(db_session, rrf_k):
+def test_hybrid_search_rejects_invalid_rrf_constant(db_session, test_organization, rrf_k):
     with pytest.raises(ValueError, match="RRF constant"):
         hybrid_search(
             db_session,
             query="credit risk",
             query_embedding=make_embedding(1.0),
             user_role="Employee",
+            organization_id=test_organization.id,
             rrf_k=rrf_k,
         )

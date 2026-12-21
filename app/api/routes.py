@@ -70,6 +70,7 @@ def ask(
         db=db,
         question=request.question,
         user_role=current_user.role.name,
+        organization_id=current_user.organization_id,
     )
 
     return AskResponse(
@@ -126,7 +127,7 @@ def upload_document(
             detail=f"Unknown roles: {', '.join(sorted(unknown_roles))}.",
         )
 
-    storage_path = settings.documents_storage_path
+    storage_path = settings.documents_storage_path / str(current_user.organization_id)
     storage_path.mkdir(parents=True, exist_ok=True)
 
     saved_path = storage_path / f"{uuid4().hex}.pdf"
@@ -172,6 +173,7 @@ def upload_document(
             title=title.strip(),
             category=category.strip(),
             allowed_roles=roles,
+            organization_id=current_user.organization_id,
             original_filename=file.filename,
         )
 

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db import models  # noqa: F401
 from app.db.base import Base
+from app.db.models import Organization
 from app.db.session import get_engine
 
 
@@ -62,3 +63,12 @@ def db_session(postgres_engine: Engine) -> Generator[Session, None, None]:
         session.close()
         transaction.rollback()
         connection.close()
+
+
+@pytest.fixture
+def test_organization(db_session: Session) -> Organization:
+    organization = Organization(name="Test Organization")
+    db_session.add(organization)
+    db_session.flush()
+
+    return organization

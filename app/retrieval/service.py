@@ -11,6 +11,7 @@ def vector_search(
     db: Session,
     query_embedding: list[float],
     user_role: str,
+    organization_id: int,
     limit: int = 5,
 ) -> list[tuple[Chunk, float]]:
     """Find the most semantically similar chunks accessible to a user."""
@@ -28,6 +29,7 @@ def vector_search(
         .join(Document, Chunk.document_id == Document.id)
         .where(
             Chunk.embedding.is_not(None),
+            Document.organization_id == organization_id,
             Document.allowed_roles.contains([user_role]),
         )
         .order_by(distance.asc())
@@ -43,6 +45,7 @@ def full_text_search(
     db: Session,
     query: str,
     user_role: str,
+    organization_id: int,
     limit: int = 5,
 ) -> list[tuple[Chunk, float]]:
     """Find chunks matching the query keywords accessible to a user."""
@@ -61,6 +64,7 @@ def full_text_search(
         .join(Document, Chunk.document_id == Document.id)
         .where(
             Chunk.search_vector.op("@@")(search_query),
+            Document.organization_id == organization_id,
             Document.allowed_roles.contains([user_role]),
         )
         .order_by(rank.desc())
@@ -77,6 +81,7 @@ def hybrid_search(
     query: str,
     query_embedding: list[float],
     user_role: str,
+    organization_id: int,
     limit: int = 5,
     candidate_limit: int = 20,
     rrf_k: int = 60,
@@ -99,6 +104,7 @@ def hybrid_search(
         db,
         query_embedding,
         user_role,
+        organization_id,
         limit=candidate_limit,
     )
 
@@ -106,6 +112,7 @@ def hybrid_search(
         db,
         query,
         user_role,
+        organization_id,
         limit=candidate_limit,
     )
 

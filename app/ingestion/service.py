@@ -35,6 +35,7 @@ def ingest_pdf(
     title: str,
     category: str,
     allowed_roles: list[str],
+    organization_id: int,
     original_filename: str | None = None,
 ) -> Document:
     """Extract, chunk, embed, and save a PDF document."""
@@ -45,7 +46,12 @@ def ingest_pdf(
 
     checksum = calculate_checksum(path)
 
-    existing_document = db.scalar(select(Document).where(Document.checksum == checksum))
+    existing_document = db.scalar(
+        select(Document).where(
+            Document.checksum == checksum,
+            Document.organization_id == organization_id,
+        )
+    )
 
     if existing_document is not None:
         raise DocumentAlreadyExistsError(f"Document has already been ingested: {path.name}")
@@ -60,6 +66,7 @@ def ingest_pdf(
         embeddings = generate_embeddings([chunk.content for chunk in chunks])
 
         document = Document(
+            organization_id=organization_id,
             title=title,
             filename=original_filename or path.name,
             category=category,

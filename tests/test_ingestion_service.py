@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Chunk, Document
+from app.db.models import Chunk, Document, Organization
 from app.ingestion.embedding_service import EmbeddingGenerationError
 from app.ingestion.pdf_loader import ExtractedPage
 from app.ingestion.service import (
@@ -21,6 +21,7 @@ def create_mock_embeddings(texts: list[str]) -> list[list[float]]:
 
 def test_ingest_pdf_saves_document_and_chunks(
     db_session: Session,
+    test_organization: Organization,
     tmp_path,
     monkeypatch,
 ):
@@ -60,9 +61,11 @@ def test_ingest_pdf_saves_document_and_chunks(
         title="Credit Risk Policy",
         category="Risk Management",
         allowed_roles=["Employee", "Risk Analyst"],
+        organization_id=test_organization.id,
     )
 
     assert document.id is not None
+    assert document.organization_id == test_organization.id
     assert document.title == "Credit Risk Policy"
     assert document.filename == "risk_policy.pdf"
     assert document.status == "ready"
@@ -86,6 +89,7 @@ def test_ingest_pdf_saves_document_and_chunks(
 
 def test_ingest_pdf_rejects_duplicate(
     db_session: Session,
+    test_organization: Organization,
     tmp_path,
     monkeypatch,
 ):
@@ -113,6 +117,7 @@ def test_ingest_pdf_rejects_duplicate(
         "title": "Policy",
         "category": "General",
         "allowed_roles": ["Employee"],
+        "organization_id": test_organization.id,
     }
 
     ingest_pdf(**ingestion_args)
@@ -123,6 +128,7 @@ def test_ingest_pdf_rejects_duplicate(
 
 def test_ingest_pdf_rejects_empty_pdf(
     db_session: Session,
+    test_organization: Organization,
     tmp_path,
     monkeypatch,
 ):
@@ -143,6 +149,7 @@ def test_ingest_pdf_rejects_empty_pdf(
             title="Empty Document",
             category="General",
             allowed_roles=["Employee"],
+            organization_id=test_organization.id,
         )
 
     document_count = db_session.scalar(select(func.count()).select_from(Document))
@@ -152,6 +159,7 @@ def test_ingest_pdf_rejects_empty_pdf(
 
 def test_ingest_pdf_rolls_back_after_embedding_error(
     db_session: Session,
+    test_organization: Organization,
     tmp_path,
     monkeypatch,
 ):
@@ -183,6 +191,7 @@ def test_ingest_pdf_rolls_back_after_embedding_error(
             title="Embedding Error Test",
             category="General",
             allowed_roles=["Employee"],
+            organization_id=test_organization.id,
         )
 
     document_count = db_session.scalar(select(func.count()).select_from(Document))
@@ -194,6 +203,7 @@ def test_ingest_pdf_rolls_back_after_embedding_error(
 
 def test_ingest_pdf_rolls_back_after_database_error(
     db_session: Session,
+    test_organization: Organization,
     tmp_path,
     monkeypatch,
 ):
@@ -227,6 +237,7 @@ def test_ingest_pdf_rolls_back_after_database_error(
             title="Rollback Test",
             category="General",
             allowed_roles=["Employee"],
+            organization_id=test_organization.id,
         )
 
     document_count = db_session.scalar(select(func.count()).select_from(Document))
