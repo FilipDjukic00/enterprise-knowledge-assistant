@@ -774,6 +774,8 @@ def test_register_company_rejects_when_registration_disabled(
         lambda: SimpleNamespace(allow_company_registration=False),
     )
 
+    organizations_before = len(db_session.scalars(select(Organization.id)).all())
+
     response = client.post(
         "/api/v1/auth/register",
         json={
@@ -785,7 +787,10 @@ def test_register_company_rejects_when_registration_disabled(
     )
 
     assert response.status_code == 403
-    assert db_session.scalar(select(Organization.id)) is None
+
+    organizations_after = len(db_session.scalars(select(Organization.id)).all())
+
+    assert organizations_after == organizations_before
 
 
 def test_register_company_rejects_existing_email(

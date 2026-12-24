@@ -2,7 +2,7 @@
 
 A multi-tenant, permission-aware Retrieval-Augmented Generation (RAG) application for searching internal company documents and generating evidence-based answers with source citations.
 
-> **Status:** v0.1 (MVP) — backend implementation in progress. PDF ingestion and upload, BGE-M3 embeddings, hybrid retrieval, RAG answer generation, JWT authentication, role-based access control, organization-level tenant isolation, and document management endpoints are implemented.
+> **Status:** v0.1 (MVP) — Backend implementation completed. The application includes PDF ingestion and upload, BGE-M3 embeddings, hybrid retrieval, RAG answer generation, JWT authentication, role-based access control, organization-level tenant isolation, company registration, Admin user management, document management, password management, login event logging, and failed-login rate limiting. Frontend development is planned as the next phase.
 
 ## Overview
 
@@ -36,6 +36,9 @@ Authentication uses JWT access tokens and Argon2 password hashing. User roles an
 - Organization model for separating company data.
 - Organization ownership associated with users and documents.
 - Existing demo data assigned to a default organization (FinCore Financial Services).
+- Company registration with automatic organization creation.
+- The first user registering an organization becomes its Admin.
+- Configurable public company registration.
 - Organization ID derived from the authenticated user on protected operations.
 - Organization-level filtering in vector search and Full-Text Search.
 - Organization-level filtering in hybrid retrieval and RAG.
@@ -43,6 +46,7 @@ Authentication uses JWT access tokens and Argon2 password hashing. User roles an
 - Document IDs are always checked together with organization ownership when accessing documents.
 - Cross-organization access attempts return `404 Not Found` for document-specific operations.
 - Document checksums are unique within an organization rather than globally.
+- Configurable document quotas per organization.
 
 The application uses a shared backend and database with logical tenant isolation. It does not currently use PostgreSQL Row-Level Security (RLS).
 
@@ -64,6 +68,7 @@ The application uses a shared backend and database with logical tenant isolation
 - Admin-only document deletion endpoint.
 - Associated chunks are deleted when their parent document is deleted.
 - PDF file deletion with error logging.
+- Persistent storage for uploaded PDF documents using Docker volumes.
 
 ### Embedding Generation
 
@@ -107,12 +112,20 @@ The application uses a shared backend and database with logical tenant isolation
 - Database-backed user authentication and active-account validation.
 - Role-based authorization using database user-role relationships.
 - Organization membership associated with each user.
-- Three demo roles:
+- Three application roles:
   - Employee
   - Risk Analyst
   - Admin
 - Admin-only document management operations.
+- Admin-managed user creation and role assignment.
+- User account deactivation.
+- Temporary password support with mandatory password change.
+- Authenticated user profile endpoint.
+- Password change endpoint with current-password verification.
 - SQL-level document access filtering based on the authenticated user's role and organization.
+- Login event logging for successful and failed authentication attempts.
+- Failed-login rate limiting: maximum of five failed attempts within a 15-minute window.
+- Email normalization for consistent authentication and rate limiting.
 
 ### Document Management API
 
@@ -124,6 +137,8 @@ The application uses a shared backend and database with logical tenant isolation
 | GET | `/api/v1/documents` | List documents belonging to the Admin's organization | Admin |
 | DELETE | `/api/v1/documents/{document_id}` | Delete an organization's document | Admin |
 | GET | `/health` | Check application and database health | Public |
+
+Additional authentication and user-management endpoints are implemented for company registration, user profiles, password changes, and Admin user management.
 
 ### Database and Infrastructure
 
@@ -277,7 +292,8 @@ enterprise-knowledge-assistant/
 │   │   ├── context_builder.py     # Retrieved context construction
 │   │   └── service.py             # Vector, FTS and hybrid search
 │   └── main.py                    # FastAPI application
-├── migrations/                    # Alembic migrations
+├── migrations/
+│   └── versions/                  # Alembic migration scripts
 ├── sample_documents/              # Synthetic sample PDF documents
 ├── scripts/
 │   └── seed_demo_users.py         # Demo user creation
@@ -319,6 +335,11 @@ Update the values in `.env`, especially:
 - `JWT_SECRET`
 
 Use strong, locally generated values. Never commit the `.env` file.
+
+The example configuration also includes:
+
+- `ALLOW_COMPANY_REGISTRATION` — controls whether public company registration is enabled.
+- `MAX_DOCUMENTS_PER_ORGANIZATION` — maximum number of documents allowed per organization.
 
 ### 3. Install Ollama models
 
@@ -499,7 +520,7 @@ docker compose down -v
 
 The project uses Pytest for automated testing.
 
-The current test suite contains **109 passing tests** and covers:
+The current test suite contains **134 passing tests** and covers:
 
 - PDF extraction and text chunking.
 - Document ingestion and duplicate detection.
@@ -519,11 +540,20 @@ The current test suite contains **109 passing tests** and covers:
 - Protected endpoint authentication.
 - Inactive and nonexistent user rejection.
 - Authenticated role and organization propagation to the RAG service.
+- Organization registration and configuration.
+- Organization-level document quotas.
+- Admin user management and role assignment.
+- Authenticated user profile retrieval.
+- Temporary password enforcement and password change validation.
 - Organization-scoped document upload.
 - Document listing and Admin authorization.
 - Document deletion and associated chunk removal.
 - Cross-organization document access prevention.
 - Database transaction rollback behavior.
+- Successful and failed login event recording.
+- Login event handling for unknown and inactive users.
+- Failed-login rate limiting and normalized email handling.
+- Expiration of failed login attempts outside the configured time window.
 
 Ruff is used for linting and code formatting checks.
 
@@ -536,12 +566,11 @@ Ruff is used for linting and code formatting checks.
 - The insufficient-information response is triggered when retrieval returns no passages; a more advanced evidence-sufficiency mechanism is not implemented.
 - Prompt instructions alone cannot guarantee that an LLM will never produce unsupported information.
 - Organization isolation is implemented at the application and SQL query level; PostgreSQL Row-Level Security (RLS) is not enabled.
-- Company self-registration and organization onboarding are not yet implemented.
-- Admin user-management endpoints are not yet implemented.
-- The application currently exposes a FastAPI backend; a separate frontend is not yet implemented.
+- Login rate limiting is based on email and database-recorded attempts. It does not yet include IP-based throttling or distributed locking for concurrent requests.
 - If database deletion succeeds but filesystem deletion fails, the error is logged, but automatic retry and orphaned-file cleanup are not yet implemented.
 - Retrieval quality and security evaluation metrics have not yet been implemented.
 - The application requires a running local Ollama service for embedding generation and answer generation.
+- The application currently exposes a FastAPI backend. A separate frontend has not yet been implemented.
 
 ## Roadmap
 
@@ -549,18 +578,13 @@ The following improvements are planned as future development work.
 
 ### MVP v0.1 — Remaining Work
 
-- Company registration and organization onboarding.
-- Configuration toggle for enabling or disabling public company registration.
-- Organization-level document quotas and registration attempt throttling.
-- Admin user management:
-  - Create users.
-  - Assign Employee and Risk Analyst roles.
-  - Deactivate accounts.
-  - Reset temporary passwords.
-- `/auth/me` endpoint for retrieving the authenticated user's profile and organization.
-- Password change workflow for users with temporary passwords.
-- Login event logging and failed-login throttling.
-- Minimal frontend using Next.js, React, TypeScript, Tailwind CSS, and shadcn/ui.
+- Minimal frontend using Next.js, React, TypeScript, Tailwind CSS, and shadcn/ui:
+  - Login page.
+  - Dashboard.
+  - Chat interface connected to the RAG API.
+  - Source and citation display.
+  - Document listing and PDF upload.
+  - Admin user and document management.
 - Evaluation dataset containing approximately 20–30 questions.
 - Retrieval evaluation using:
   - Hit@K
@@ -577,6 +601,7 @@ The following improvements are planned as future development work.
 - Prompt injection testing.
 - More advanced RAG evaluation, potentially using Ragas.
 - Improved document lifecycle management and storage cleanup.
+- More robust login throttling for concurrent requests and distributed deployments.
 - Additional production-oriented security and operational improvements.
 
 ## License
