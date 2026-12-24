@@ -1,8 +1,18 @@
+import logging
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,13 +21,14 @@ from app.api.dependencies import get_current_admin, get_current_user
 from app.api.schemas import (
     AskRequest,
     AskResponse,
+    DocumentResponse,
     SourceResponse,
     TokenResponse,
     UploadResponse,
 )
 from app.core.config import get_settings
 from app.core.security import create_access_token, verify_password
-from app.db.models import Role, User
+from app.db.models import Document, Role, User
 from app.db.session import get_db
 from app.ingestion.service import (
     DocumentAlreadyExistsError,
@@ -25,6 +36,8 @@ from app.ingestion.service import (
     ingest_pdf,
 )
 from app.rag.service import answer_question as generate_rag_answer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -205,3 +218,72 @@ def upload_document(
         allowed_roles=document.allowed_roles,
         status=document.status,
     )
+
+
+@router.get("/documents", response_model=list[DocumentResponse])
+def list_documents(
+    current_user: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[DocumentResponse]:
+    """Return documents belonging to the authenticated admin's organization."""
+
+    statement = (
+        select(Document)
+        .where(Document.organization_id == current_user.organization_id)
+        .order_by(Document.uploaded_at.desc())
+    )
+
+    documents = db.scalars(statement).all()
+
+    return [
+        DocumentResponse(
+            id=document.id,
+            title=document.title,
+            filename=document.filename,
+            category=document.category,
+            allowed_roles=document.allowed_roles,
+            status=document.status,
+            uploaded_at=document.uploaded_at,
+        )
+        for document in documents
+    ]
+
+
+@router.delete(
+    "/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_document(
+    document_id: int,
+    current_user: Annotated[User, Depends(get_current_admin)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Response:
+    """Delete a document belonging to the authenticated admin's organization."""
+
+    statement = select(Document).where(
+        Document.id == document_id,
+        Document.organization_id == current_user.organization_id,
+    )
+
+    document = db.scalar(statement)
+
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        )
+
+    storage_path = Path(document.storage_path)
+
+    db.delete(document)
+    db.commit()
+
+    try:
+        storage_path.unlink(missing_ok=True)
+    except OSError:
+        logger.exception(
+            "Failed to delete document file: %s",
+            storage_path,
+        )
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

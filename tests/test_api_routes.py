@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api import routes
 from app.core.security import create_access_token, hash_password
-from app.db.models import Organization, Role, User
+from app.db.models import Chunk, Document, Organization, Role, User
 from app.db.session import get_db
 from app.main import app
 
@@ -56,6 +56,30 @@ def create_test_user(
     db_session.flush()
 
     return user
+
+
+def create_test_document(
+    db_session: Session,
+    organization_id: int,
+    storage_path: Path,
+    title: str = "Credit Risk Policy",
+    checksum: str = "a" * 64,
+) -> Document:
+    document = Document(
+        organization_id=organization_id,
+        title=title,
+        filename=f"{title.lower().replace(' ', '_')}.pdf",
+        category="Risk Management",
+        storage_path=str(storage_path),
+        checksum=checksum,
+        status="ready",
+        allowed_roles=["Employee", "Risk Analyst"],
+    )
+
+    db_session.add(document)
+    db_session.flush()
+
+    return document
 
 
 def test_login_returns_access_token(
@@ -443,3 +467,159 @@ def test_upload_document_rejects_oversized_file(
     organization_path = tmp_path / str(test_organization.id)
     assert organization_path.exists()
     assert list(organization_path.iterdir()) == []
+
+
+def test_list_documents_returns_only_admin_organization_documents(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        email="admin@fincore.local",
+        role_name="Admin",
+    )
+
+    other_organization = Organization(name="Other Organization")
+    db_session.add(other_organization)
+    db_session.flush()
+
+    own_document = create_test_document(
+        db_session,
+        organization_id=test_organization.id,
+        storage_path=Path("/tmp/own.pdf"),
+    )
+
+    create_test_document(
+        db_session,
+        organization_id=other_organization.id,
+        storage_path=Path("/tmp/other.pdf"),
+        title="Other Company Policy",
+        checksum="b" * 64,
+    )
+
+    access_token = create_access_token(admin.id)
+
+    response = client.get(
+        "/api/v1/documents",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert response.status_code == 200
+
+    documents = response.json()
+
+    assert len(documents) == 1
+    assert documents[0]["id"] == own_document.id
+    assert documents[0]["title"] == "Credit Risk Policy"
+    assert "storage_path" not in documents[0]
+
+
+def test_list_documents_rejects_non_admin_users(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    employee = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        role_name="Employee",
+    )
+
+    access_token = create_access_token(employee.id)
+
+    response = client.get(
+        "/api/v1/documents",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_delete_document_succeeds_for_admin(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+    tmp_path: Path,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        role_name="Admin",
+    )
+
+    pdf_path = tmp_path / "credit_policy.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 test PDF content")
+
+    document = create_test_document(
+        db_session,
+        organization_id=test_organization.id,
+        storage_path=pdf_path,
+    )
+
+    db_session.add(
+        Chunk(
+            document_id=document.id,
+            chunk_index=0,
+            page_number=1,
+            content="Credit risk policy test content.",
+        )
+    )
+    db_session.flush()
+
+    document_id = document.id
+    access_token = create_access_token(admin.id)
+
+    response = client.delete(
+        f"/api/v1/documents/{document_id}",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert not pdf_path.exists()
+
+    deleted_document = db_session.get(Document, document_id)
+    assert deleted_document is None
+
+    remaining_chunk = db_session.scalar(select(Chunk).where(Chunk.document_id == document_id))
+    assert remaining_chunk is None
+
+
+def test_delete_document_rejects_other_organization_document(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+    tmp_path: Path,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        role_name="Admin",
+    )
+
+    other_organization = Organization(name="Other Organization")
+    db_session.add(other_organization)
+    db_session.flush()
+
+    pdf_path = tmp_path / "other_company.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4 other company document")
+
+    document = create_test_document(
+        db_session,
+        organization_id=other_organization.id,
+        storage_path=pdf_path,
+    )
+
+    document_id = document.id
+    access_token = create_access_token(admin.id)
+
+    response = client.delete(
+        f"/api/v1/documents/{document_id}",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert response.status_code == 404
+    assert pdf_path.exists()
+    assert db_session.get(Document, document_id) is not None

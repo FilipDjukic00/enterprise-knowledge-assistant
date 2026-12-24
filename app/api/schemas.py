@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -42,3 +44,13 @@ class UploadResponse(BaseModel):
     category: str
     allowed_roles: list[str]
     status: str
+
+
+class DocumentResponse(BaseModel):
+    id: int
+    title: str
+    filename: str
+    category: str
+    allowed_roles: list[str]
+    status: str
+    uploaded_at: datetime
