@@ -63,6 +63,35 @@ class User(Base):
     role: Mapped["Role"] = relationship(back_populates="users")
 
 
+class LoginEvent(Base):
+    __tablename__ = "login_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    successful: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index(
+            "ix_login_events_email_attempted_at",
+            "email",
+            "attempted_at",
+        ),
+    )
+
+
 class Document(Base):
     __tablename__ = "documents"
 

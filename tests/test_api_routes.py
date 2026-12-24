@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,8 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api import routes
-from app.core.security import create_access_token, hash_password
-from app.db.models import Chunk, Document, Organization, Role, User
+from app.core.security import create_access_token, hash_password, verify_password
+from app.db.models import Chunk, Document, LoginEvent, Organization, Role, User
 from app.db.session import get_db
 from app.main import app
 
@@ -261,6 +262,7 @@ def test_upload_document_succeeds_for_admin(
         lambda: SimpleNamespace(
             documents_storage_path=tmp_path,
             max_upload_size_bytes=10 * 1024 * 1024,
+            max_documents_per_organization=100,
         ),
     )
 
@@ -392,6 +394,7 @@ def test_upload_document_rejects_invalid_pdf(
         lambda: SimpleNamespace(
             documents_storage_path=tmp_path,
             max_upload_size_bytes=10 * 1024 * 1024,
+            max_documents_per_organization=100,
         ),
     )
 
@@ -443,6 +446,7 @@ def test_upload_document_rejects_oversized_file(
         lambda: SimpleNamespace(
             documents_storage_path=tmp_path,
             max_upload_size_bytes=10,
+            max_documents_per_organization=100,
         ),
     )
 
@@ -623,3 +627,739 @@ def test_delete_document_rejects_other_organization_document(
     assert response.status_code == 404
     assert pdf_path.exists()
     assert db_session.get(Document, document_id) is not None
+
+
+def test_get_me_returns_authenticated_user(
+    client,
+    db_session,
+    test_organization,
+):
+    user = create_test_user(
+        db_session=db_session,
+        organization_id=test_organization.id,
+        email="employee@test.local",
+        role_name="Employee",
+        full_name="Test Employee",
+    )
+
+    token = create_access_token(user.id)
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": user.id,
+        "email": "employee@test.local",
+        "full_name": "Test Employee",
+        "role": "Employee",
+        "organization_id": test_organization.id,
+        "must_change_password": False,
+    }
+
+
+def test_get_me_rejects_unauthenticated_user(client):
+    response = client.get("/api/v1/auth/me")
+
+    assert response.status_code == 401
+
+
+def test_get_me_rejects_inactive_user(
+    client,
+    db_session,
+    test_organization,
+):
+    user = create_test_user(
+        db_session=db_session,
+        organization_id=test_organization.id,
+        email="inactive@test.local",
+        role_name="Employee",
+        is_active=False,
+    )
+
+    token = create_access_token(user.id)
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_login_normalizes_email(
+    client,
+    db_session,
+    test_organization,
+):
+    create_test_user(
+        db_session=db_session,
+        organization_id=test_organization.id,
+        email="employee@test.local",
+        role_name="Employee",
+        password="TestPassword123!",
+        full_name="Test Employee",
+    )
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": "  EMPLOYEE@Test.LOCAL  ",
+            "password": "TestPassword123!",
+        },
+    )
+
+    assert response.status_code == 200
+    assert "access_token" in response.json()
+    assert response.json()["token_type"] == "bearer"
+
+
+def test_register_company_creates_organization_and_admin(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session.add(Role(name="Admin"))
+    db_session.flush()
+
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(allow_company_registration=True),
+    )
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "organization_name": "  New Company  ",
+            "full_name": "  Company Owner  ",
+            "email": "  OWNER@EXAMPLE.COM  ",
+            "password": "StrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+
+    assert data["email"] == "owner@example.com"
+    assert data["full_name"] == "Company Owner"
+    assert data["role"] == "Admin"
+    assert data["must_change_password"] is False
+
+    organization = db_session.get(Organization, data["organization_id"])
+
+    assert organization is not None
+    assert organization.name == "New Company"
+
+    user = db_session.get(User, data["id"])
+
+    assert user is not None
+    assert user.organization_id == organization.id
+    assert user.is_active is True
+    assert user.role.name == "Admin"
+    assert verify_password("StrongPassword123!", user.password_hash)
+
+
+def test_register_company_rejects_when_registration_disabled(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(allow_company_registration=False),
+    )
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "organization_name": "New Company",
+            "full_name": "Company Owner",
+            "email": "owner@example.com",
+            "password": "StrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 403
+    assert db_session.scalar(select(Organization.id)) is None
+
+
+def test_register_company_rejects_existing_email(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        email="owner@example.com",
+    )
+
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(allow_company_registration=True),
+    )
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "organization_name": "Another Company",
+            "full_name": "Another Owner",
+            "email": "OWNER@EXAMPLE.COM",
+            "password": "StrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 409
+
+
+def test_register_company_rejects_existing_organization(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(allow_company_registration=True),
+    )
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "organization_name": test_organization.name,
+            "full_name": "New Owner",
+            "email": "newowner@example.com",
+            "password": "StrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("email", "password"),
+    [
+        ("not-an-email", "StrongPassword123!"),
+        ("owner@example.com", "Short123!"),
+    ],
+)
+def test_register_company_rejects_invalid_input(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    email: str,
+    password: str,
+) -> None:
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(allow_company_registration=True),
+    )
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "organization_name": "New Company",
+            "full_name": "Company Owner",
+            "email": email,
+            "password": password,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_upload_document_rejects_when_organization_reaches_document_limit(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    admin = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        role_name="Admin",
+    )
+
+    create_test_document(
+        db_session,
+        organization_id=test_organization.id,
+        storage_path=tmp_path / "existing.pdf",
+    )
+
+    access_token = create_access_token(admin.id)
+
+    monkeypatch.setattr(
+        routes,
+        "get_settings",
+        lambda: SimpleNamespace(
+            documents_storage_path=tmp_path,
+            max_upload_size_bytes=10 * 1024 * 1024,
+            max_documents_per_organization=1,
+        ),
+    )
+
+    response = client.post(
+        "/api/v1/documents/upload",
+        headers={"Authorization": f"Bearer {access_token}"},
+        files={
+            "file": (
+                "new_document.pdf",
+                b"%PDF-1.4 test PDF content",
+                "application/pdf",
+            )
+        },
+        data={
+            "title": "New Document",
+            "category": "Testing",
+            "allowed_roles": "Employee",
+        },
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == ("Your organization has reached its document limit.")
+
+
+def test_user_can_change_temporary_password(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        email="temporary@test.local",
+        password="TemporaryPass123!",
+    )
+    user.must_change_password = True
+    db_session.flush()
+
+    token = create_access_token(user.id)
+
+    response = client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "current_password": "TemporaryPass123!",
+            "new_password": "NewSecurePassword456!",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["must_change_password"] is False
+
+    db_session.refresh(user)
+
+    assert user.must_change_password is False
+    assert verify_password("NewSecurePassword456!", user.password_hash)
+    assert not verify_password("TemporaryPass123!", user.password_hash)
+
+
+def test_change_password_rejects_incorrect_current_password(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        password="TemporaryPass123!",
+    )
+    user.must_change_password = True
+    db_session.flush()
+
+    token = create_access_token(user.id)
+
+    response = client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "current_password": "WrongPassword123!",
+            "new_password": "NewSecurePassword456!",
+        },
+    )
+
+    assert response.status_code == 400
+
+    db_session.refresh(user)
+
+    assert user.must_change_password is True
+    assert verify_password("TemporaryPass123!", user.password_hash)
+
+
+def test_change_password_rejects_same_password(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        password="TemporaryPass123!",
+    )
+    user.must_change_password = True
+    db_session.flush()
+
+    token = create_access_token(user.id)
+
+    response = client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "current_password": "TemporaryPass123!",
+            "new_password": "TemporaryPass123!",
+        },
+    )
+
+    assert response.status_code == 400
+
+
+def test_change_password_rejects_short_new_password(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        password="TemporaryPass123!",
+    )
+
+    token = create_access_token(user.id)
+
+    response = client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "current_password": "TemporaryPass123!",
+            "new_password": "Short123!",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_user_with_temporary_password_cannot_access_ask(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        password="TemporaryPass123!",
+    )
+    user.must_change_password = True
+    db_session.flush()
+
+    token = create_access_token(user.id)
+
+    response = client.post(
+        "/api/v1/ask",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"question": "What is the credit policy?"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_user_with_temporary_password_can_access_me(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        password="TemporaryPass123!",
+    )
+    user.must_change_password = True
+    db_session.flush()
+
+    token = create_access_token(user.id)
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["must_change_password"] is True
+
+
+def test_user_can_access_ask_after_changing_temporary_password(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = create_test_user(
+        db_session,
+        organization_id=test_organization.id,
+        password="TemporaryPass123!",
+    )
+    user.must_change_password = True
+    db_session.flush()
+
+    token = create_access_token(user.id)
+
+    change_response = client.post(
+        "/api/v1/auth/change-password",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "current_password": "TemporaryPass123!",
+            "new_password": "NewSecurePassword456!",
+        },
+    )
+
+    assert change_response.status_code == 200
+
+    mock_result = SimpleNamespace(
+        answer="Test answer.",
+        sources=[],
+    )
+
+    monkeypatch.setattr(
+        routes,
+        "generate_rag_answer",
+        lambda **kwargs: mock_result,
+    )
+
+    ask_response = client.post(
+        "/api/v1/ask",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"question": "What is the credit policy?"},
+    )
+
+    assert ask_response.status_code == 200
+    assert ask_response.json()["answer"] == "Test answer."
+
+
+def test_successful_login_creates_login_event(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        test_organization.id,
+        email="login.success@fincore.local",
+    )
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": user.email,
+            "password": "TestPassword123!",
+        },
+    )
+
+    assert response.status_code == 200
+
+    event = db_session.scalar(select(LoginEvent).where(LoginEvent.email == user.email))
+
+    assert event is not None
+    assert event.user_id == user.id
+    assert event.successful is True
+
+
+def test_failed_login_creates_login_event(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        test_organization.id,
+        email="login.failed@fincore.local",
+    )
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": user.email,
+            "password": "WrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 401
+
+    event = db_session.scalar(select(LoginEvent).where(LoginEvent.email == user.email))
+
+    assert event is not None
+    assert event.user_id == user.id
+    assert event.successful is False
+
+
+def test_login_with_unknown_email_creates_event_without_user(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    email = "unknown@fincore.local"
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": email,
+            "password": "SomePassword123!",
+        },
+    )
+
+    assert response.status_code == 401
+
+    event = db_session.scalar(select(LoginEvent).where(LoginEvent.email == email))
+
+    assert event is not None
+    assert event.user_id is None
+    assert event.successful is False
+
+
+def test_inactive_user_login_creates_failed_event(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        test_organization.id,
+        email="inactive@fincore.local",
+        is_active=False,
+    )
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": user.email,
+            "password": "TestPassword123!",
+        },
+    )
+
+    assert response.status_code == 401
+
+    event = db_session.scalar(select(LoginEvent).where(LoginEvent.email == user.email))
+
+    assert event is not None
+    assert event.user_id == user.id
+    assert event.successful is False
+
+
+def test_login_rate_limit_blocks_after_five_failed_attempts(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        test_organization.id,
+        email="rate.limit@fincore.local",
+    )
+
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": user.email,
+                "password": "WrongPassword123!",
+            },
+        )
+
+        assert response.status_code == 401
+
+    events_before_block = db_session.scalars(
+        select(LoginEvent).where(LoginEvent.email == user.email)
+    ).all()
+
+    assert len(events_before_block) == 5
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": user.email,
+            "password": "WrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 429
+
+    events_after_block = db_session.scalars(
+        select(LoginEvent).where(LoginEvent.email == user.email)
+    ).all()
+
+    assert len(events_after_block) == 5
+
+
+def test_login_rate_limit_uses_normalized_email(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        test_organization.id,
+        email="normalized@fincore.local",
+    )
+
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/auth/login",
+            data={
+                "username": f"  {user.email.upper()}  ",
+                "password": "WrongPassword123!",
+            },
+        )
+
+        assert response.status_code == 401
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": user.email,
+            "password": "TestPassword123!",
+        },
+    )
+
+    assert response.status_code == 429
+
+
+def test_old_failed_attempts_do_not_trigger_rate_limit(
+    client: TestClient,
+    db_session: Session,
+    test_organization: Organization,
+) -> None:
+    user = create_test_user(
+        db_session,
+        test_organization.id,
+        email="expired.attempts@fincore.local",
+    )
+
+    old_attempt_time = datetime.now(UTC) - timedelta(minutes=16)
+
+    for _ in range(5):
+        db_session.add(
+            LoginEvent(
+                user_id=user.id,
+                email=user.email,
+                successful=False,
+                attempted_at=old_attempt_time,
+            )
+        )
+
+    db_session.flush()
+
+    response = client.post(
+        "/api/v1/auth/login",
+        data={
+            "username": user.email,
+            "password": "WrongPassword123!",
+        },
+    )
+
+    assert response.status_code == 401

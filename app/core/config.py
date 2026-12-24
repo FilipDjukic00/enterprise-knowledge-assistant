@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     documents_storage_path: Path = Path("/app/storage/documents")
     max_upload_size_bytes: int = 10 * 1024 * 1024
 
+    # Company registration and document quotas
+    allow_company_registration: bool = False
+    max_documents_per_organization: int = 100
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

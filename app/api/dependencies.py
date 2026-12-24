@@ -13,11 +13,11 @@ from app.db.session import get_db
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 
-def get_current_user(
+def get_authenticated_user(
     token: Annotated[str, Depends(oauth2_scheme)],
     db: Annotated[Session, Depends(get_db)],
 ) -> User:
-    """Return the authenticated active user."""
+    """Return the authenticated active user without checking password status."""
 
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -38,6 +38,20 @@ def get_current_user(
         raise credentials_exception
 
     return user
+
+
+def get_current_user(
+    current_user: Annotated[User, Depends(get_authenticated_user)],
+) -> User:
+    """Return the authenticated user if their password has been changed."""
+
+    if current_user.must_change_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You must change your temporary password before using this resource.",
+        )
+
+    return current_user
 
 
 def get_current_admin(
