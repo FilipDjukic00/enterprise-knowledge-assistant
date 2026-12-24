@@ -1,14 +1,16 @@
 # Enterprise Knowledge Assistant
 
-A secure, permission-aware Retrieval-Augmented Generation (RAG) application for searching internal company documents and generating evidence-based answers with source citations.
+A multi-tenant, permission-aware Retrieval-Augmented Generation (RAG) application for searching internal company documents and generating evidence-based answers with source citations.
 
-> **Status:** v0.1 (MVP) — in development. PDF ingestion, BGE-M3 embedding generation, hybrid retrieval (PostgreSQL Full-Text Search + pgvector), Reciprocal Rank Fusion (RRF), RAG answer generation using Qwen3, source citations, JWT authentication, and role-based document access are implemented.
+> **Status:** v0.1 (MVP) — backend implementation in progress. PDF ingestion and upload, BGE-M3 embeddings, hybrid retrieval, RAG answer generation, JWT authentication, role-based access control, organization-level tenant isolation, and document management endpoints are implemented.
 
 ## Overview
 
-Enterprise Knowledge Assistant is a prototype of an internal knowledge assistant for a fictional financial company, FinCore Financial Services.
+Enterprise Knowledge Assistant is a prototype of an internal knowledge assistant designed for companies that need to search their internal documentation securely.
 
-Employees can ask questions about internal policies, procedures, and other company documents. Instead of relying entirely on the LLM's pre-trained knowledge, the application retrieves relevant information from the company's document collection and uses it as context for generating answers.
+Multiple companies can use the same application infrastructure while keeping their data isolated. Each organization has its own users, documents, and access permissions.
+
+Employees can ask questions about internal policies, procedures, and other company documents. Instead of relying entirely on the LLM's pre-trained knowledge, the application retrieves relevant information from the authenticated user's organization and uses it as context for generating answers.
 
 The ingestion pipeline processes PDF documents, extracts text while preserving original page numbers, splits the content into smaller chunks, generates embeddings using BGE-M3, and stores the resulting data in PostgreSQL with pgvector.
 
@@ -19,26 +21,49 @@ When a user submits a question, the application generates a query embedding and 
 
 The results are combined using Reciprocal Rank Fusion (RRF) to produce a unified ranking of relevant document passages.
 
-Before retrieval results are returned, SQL-level role filtering ensures that users can only access documents permitted for their assigned role.
+Retrieval is restricted by both the authenticated user's organization and assigned role. This ensures that users cannot retrieve documents belonging to another organization or documents their role is not permitted to access.
 
-The RAG pipeline then builds a context from the retrieved passages and sends it to Qwen3 through Ollama. The generated answer includes references to the retrieved sources and their original page numbers.
+The RAG pipeline builds a context from the retrieved passages and sends it to Qwen3 through Ollama. The generated answer includes references to the retrieved sources and their original page numbers.
 
 If no relevant passages are retrieved, the application returns a predefined insufficient-information response instead of generating an answer without supporting context.
 
-Authentication is implemented using JWT access tokens, with password hashing through Argon2. The API verifies the authenticated user and retrieves their role from the database before processing protected requests.
+Authentication uses JWT access tokens and Argon2 password hashing. User roles and organization membership are retrieved from the database rather than trusted from client-provided data.
 
 ## Implemented Features
 
-### Document Ingestion
+### Multi-Tenant Architecture and Access Isolation
+
+- Organization model for separating company data.
+- Organization ownership associated with users and documents.
+- Existing demo data assigned to a default organization (FinCore Financial Services).
+- Organization ID derived from the authenticated user on protected operations.
+- Organization-level filtering in vector search and Full-Text Search.
+- Organization-level filtering in hybrid retrieval and RAG.
+- Organization-scoped document upload, listing, and deletion.
+- Document IDs are always checked together with organization ownership when accessing documents.
+- Cross-organization access attempts return `404 Not Found` for document-specific operations.
+- Document checksums are unique within an organization rather than globally.
+
+The application uses a shared backend and database with logical tenant isolation. It does not currently use PostgreSQL Row-Level Security (RLS).
+
+### Document Ingestion and Management
 
 - PDF text extraction using pypdf.
 - Page-level metadata preservation, including original page numbers.
 - Text chunking with configurable chunk size and overlap.
 - Separate chunk processing for each PDF page.
-- SHA-256 checksums for duplicate document detection.
+- SHA-256 checksums for duplicate document detection within an organization.
 - Document and chunk storage in PostgreSQL.
 - Database transactions with rollback on ingestion failures.
 - Document metadata and role-based access configuration.
+- Authenticated, Admin-only PDF upload endpoint.
+- File type, PDF signature, empty file, and upload size validation.
+- Organization-specific document storage paths.
+- UUID-based stored PDF filenames.
+- Admin-only document listing endpoint.
+- Admin-only document deletion endpoint.
+- Associated chunks are deleted when their parent document is deleted.
+- PDF file deletion with error logging.
 
 ### Embedding Generation
 
@@ -55,6 +80,7 @@ Authentication is implemented using JWT access tokens, with password hashing thr
 - **Hybrid Search:** combines Vector Search and Full-Text Search using Reciprocal Rank Fusion (RRF).
 - **Relevance ranking:** cosine distance for vector results, `ts_rank` for full-text results, and RRF scores for combined results.
 - **Permission-aware retrieval:** SQL-level role filtering before retrieval results are returned.
+- **Tenant-aware retrieval:** organization filtering is applied to both retrieval methods.
 - Configurable result limits and candidate limits.
 - Input validation for search queries and retrieval parameters.
 - PostgreSQL HNSW and GIN indexes for efficient retrieval.
@@ -80,11 +106,24 @@ Authentication is implemented using JWT access tokens, with password hashing thr
 - Protected API endpoints using bearer tokens.
 - Database-backed user authentication and active-account validation.
 - Role-based authorization using database user-role relationships.
-- Three seeded demo roles:
+- Organization membership associated with each user.
+- Three demo roles:
   - Employee
   - Risk Analyst
   - Admin
-- SQL-level document access filtering based on the authenticated user's role.
+- Admin-only document management operations.
+- SQL-level document access filtering based on the authenticated user's role and organization.
+
+### Document Management API
+
+| Method | Endpoint | Description | Access |
+|---|---|---|---|
+| POST | `/api/v1/auth/login` | Authenticate and obtain a JWT access token | Public |
+| POST | `/api/v1/ask` | Ask a question using the RAG pipeline | Authenticated |
+| POST | `/api/v1/documents/upload` | Upload and ingest a PDF | Admin |
+| GET | `/api/v1/documents` | List documents belonging to the Admin's organization | Admin |
+| DELETE | `/api/v1/documents/{document_id}` | Delete an organization's document | Admin |
+| GET | `/health` | Check application and database health | Public |
 
 ### Database and Infrastructure
 
@@ -93,82 +132,97 @@ Authentication is implemented using JWT access tokens, with password hashing thr
 - Alembic for database schema migrations.
 - FastAPI backend with database-aware health checks.
 - Docker Compose development environment.
+- Persistent Docker volumes for database data and uploaded documents.
 - Environment-based application configuration.
-- Automated Pytest suite covering ingestion, embeddings, retrieval, RAG services, authentication, and API behavior.
+- Automated Pytest suite.
 - Ruff for linting and code formatting.
 
 ## RAG Architecture
 
-The application follows a two-stage workflow: document ingestion and question answering.
+The application follows two main workflows: document ingestion and question answering.
 
 ### 1. Document Ingestion
 
 ```text
-PDF Documents
-     |
-     v
+PDF Upload
+    |
+    v
+Authentication and Admin Authorization
+    |
+    v
+Organization Identification
+    |
+    v
+PDF Validation and Storage
+    |
+    v
 PDF Text Extraction
-     |
-     v
+    |
+    v
 Page Metadata Preservation
-     |
-     v
+    |
+    v
 Text Chunking
-     |
-     v
+    |
+    v
 BGE-M3 Embedding Generation
-     |
-     v
+    |
+    v
 PostgreSQL + pgvector
-     |
-     +---- Document Metadata
-     +---- Text Chunks
-     +---- Embeddings
-     +---- Full-Text Search Index
+    |
+    +---- Organization and Document Metadata
+    +---- Text Chunks
+    +---- Embeddings
+    +---- Full-Text Search Index
 ```
 
 ### 2. Question Answering
 
 ```text
 User Question
-     |
-     v
+    |
+    v
 JWT Authentication
-     |
-     v
-Authenticated User Role
-     |
-     v
+    |
+    v
+Authenticated User
+    |
+    +---- Organization ID
+    |
+    +---- Assigned Role
+    |
+    v
 Query Embedding (BGE-M3)
-     |
-     +------------------------+
-     |                        |
-     v                        v
+    |
+    +------------------------+
+    |                        |
+    v                        v
 Vector Search             Full-Text Search
 (pgvector)                (PostgreSQL)
-     |                        |
-     +-----------+------------+
-                 |
-                 v
-      Reciprocal Rank Fusion
-                 |
-                 v
-       Role-Filtered Results
-                 |
-                 v
+    |                        |
+    +-----------+------------+
+                |
+                v
+       Organization and
+        Role Filtering
+                |
+                v
+       Reciprocal Rank Fusion
+                |
+                v
           Context Builder
-                 |
-                 v
-          Prompt Construction
-                 |
-                 v
+                |
+                v
+         Prompt Construction
+                |
+                v
           Qwen3 4B (Ollama)
-                 |
-                 v
-       Answer with Citations
-                 |
-                 v
-          API Response
+                |
+                v
+        Answer with Citations
+                |
+                v
+            API Response
 ```
 
 ## Tech Stack
@@ -200,7 +254,7 @@ Vector Search             Full-Text Search
 enterprise-knowledge-assistant/
 ├── app/
 │   ├── api/
-│   │   ├── dependencies.py       # Authentication dependencies
+│   │   ├── dependencies.py       # Authentication and authorization dependencies
 │   │   ├── routes.py              # API endpoints
 │   │   └── schemas.py             # Request and response schemas
 │   ├── core/
@@ -211,24 +265,24 @@ enterprise-knowledge-assistant/
 │   │   ├── models.py              # Database models
 │   │   └── session.py             # Database engine and sessions
 │   ├── ingestion/
-│   │   ├── chunker.py              # Text chunking
+│   │   ├── chunker.py             # Text chunking
 │   │   ├── embedding_service.py   # BGE-M3 embeddings
-│   │   ├── pdf_loader.py           # PDF text extraction
-│   │   └── service.py              # Document ingestion pipeline
+│   │   ├── pdf_loader.py          # PDF text extraction
+│   │   └── service.py             # Document ingestion pipeline
 │   ├── rag/
-│   │   ├── llm_service.py          # Ollama LLM integration
-│   │   ├── prompt.py               # Prompt construction
-│   │   └── service.py              # RAG orchestration
+│   │   ├── llm_service.py         # Ollama LLM integration
+│   │   ├── prompt.py              # Prompt construction
+│   │   └── service.py             # RAG orchestration
 │   ├── retrieval/
-│   │   ├── context_builder.py      # Retrieved context construction
-│   │   └── service.py              # Vector, FTS and hybrid search
-│   └── main.py                     # FastAPI application
-├── migrations/                     # Alembic migrations
-├── sample_documents/               # Synthetic sample PDF documents
+│   │   ├── context_builder.py     # Retrieved context construction
+│   │   └── service.py             # Vector, FTS and hybrid search
+│   └── main.py                    # FastAPI application
+├── migrations/                    # Alembic migrations
+├── sample_documents/              # Synthetic sample PDF documents
 ├── scripts/
-│   └── seed_demo_users.py          # Demo user creation
-├── tests/                           # Automated test suite
-├── .env.example                     # Environment variable template
+│   └── seed_demo_users.py         # Demo user creation
+├── tests/                          # Automated test suite
+├── .env.example                    # Environment variable template
 ├── alembic.ini
 ├── docker-compose.yml
 ├── Dockerfile
@@ -313,7 +367,9 @@ Run the demo user seeding script:
 docker compose exec api python -m scripts.seed_demo_users
 ```
 
-The script creates the three demo roles and their associated users. It prompts for passwords interactively and stores only Argon2 password hashes.
+The script creates the demo roles and their associated users. It prompts for passwords interactively and stores only Argon2 password hashes.
+
+The current demo users belong to the default FinCore Financial Services organization.
 
 Demo email addresses:
 
@@ -347,7 +403,7 @@ http://localhost:8000/docs
 
 The health endpoint also verifies the database connection.
 
-### 8. Test authentication and question answering
+### 8. Test authentication and document management
 
 Open Swagger UI:
 
@@ -355,14 +411,28 @@ Open Swagger UI:
 http://localhost:8000/docs
 ```
 
-Use the following endpoints:
+Use the following workflow:
 
-- `POST /api/v1/auth/login` — authenticate using a demo user's email and password.
-- `POST /api/v1/ask` — submit a question using the authenticated user's JWT access token.
+1. Call `POST /api/v1/auth/login` with a demo user's email and password.
+2. Copy the returned JWT access token.
+3. Click **Authorize** in Swagger UI and provide the bearer token.
+4. Use `POST /api/v1/documents/upload` to upload a PDF as an Admin.
+5. Use `GET /api/v1/documents` to list documents belonging to that Admin's organization.
+6. Use `DELETE /api/v1/documents/{document_id}` to delete one of the organization's documents.
+7. Use `POST /api/v1/ask` to ask questions about accessible documents.
 
-Swagger UI supports bearer-token authentication through the **Authorize** button.
+The upload endpoint accepts `multipart/form-data` with the following fields:
 
-Example request:
+- `file` — PDF file.
+- `title` — document title.
+- `category` — document category.
+- `allowed_roles` — one or more roles permitted to access the document.
+
+The organization is determined from the authenticated Admin account. The client cannot select an organization ID for document upload.
+
+### 9. Test question answering
+
+Example request to `POST /api/v1/ask`:
 
 ```json
 {
@@ -387,7 +457,7 @@ Example response:
 
 The actual answer depends on the available documents and retrieval results.
 
-### 9. Run tests locally
+### 10. Run tests locally
 
 Create and activate a Python virtual environment if you have not already done so.
 
@@ -407,7 +477,7 @@ pytest
 
 The test suite uses a separate PostgreSQL test database to avoid modifying development data.
 
-### 10. Stop the application
+### 11. Stop the application
 
 Stop the services:
 
@@ -415,21 +485,21 @@ Stop the services:
 docker compose down
 ```
 
-Database data is persisted in a Docker volume and is not deleted when the services are stopped.
+Database data and uploaded documents are persisted in Docker volumes and are not deleted when the services are stopped.
 
-To remove the containers and the persisted database volume:
+To remove the containers and persisted volumes:
 
 ```powershell
 docker compose down -v
 ```
 
-**Warning:** This permanently deletes the local database data stored in the Compose volume.
+**Warning:** This permanently deletes the local database data and uploaded documents stored in the Compose volumes. Do not run this command unless you intentionally want to remove that data.
 
 ## Testing
 
 The project uses Pytest for automated testing.
 
-The test suite covers:
+The current test suite contains **109 passing tests** and covers:
 
 - PDF extraction and text chunking.
 - Document ingestion and duplicate detection.
@@ -437,6 +507,7 @@ The test suite covers:
 - Vector Search and cosine-distance ranking.
 - Full-Text Search and relevance ranking.
 - Hybrid Search and Reciprocal Rank Fusion.
+- Organization-level retrieval isolation.
 - Role-based document access filtering.
 - Context construction and source metadata preservation.
 - Prompt construction and validation.
@@ -447,21 +518,28 @@ The test suite covers:
 - Login success and invalid credentials.
 - Protected endpoint authentication.
 - Inactive and nonexistent user rejection.
-- Authenticated role propagation to the RAG service.
+- Authenticated role and organization propagation to the RAG service.
+- Organization-scoped document upload.
+- Document listing and Admin authorization.
+- Document deletion and associated chunk removal.
+- Cross-organization document access prevention.
 - Database transaction rollback behavior.
 
 Ruff is used for linting and code formatting checks.
 
-## Limitations
+## Current Limitations
 
 - This is a portfolio project and is not intended for production use.
 - Only synthetic documents are used.
 - PDF extraction currently relies on embedded text; scanned PDFs requiring OCR are not supported.
 - Chunking currently uses character-based chunk sizes rather than token-based chunking.
-- The insufficient-information response is triggered when retrieval returns no passages; a more advanced evidence-sufficiency mechanism is planned.
+- The insufficient-information response is triggered when retrieval returns no passages; a more advanced evidence-sufficiency mechanism is not implemented.
 - Prompt instructions alone cannot guarantee that an LLM will never produce unsupported information.
-- The current document ingestion pipeline is implemented as an application service; a complete user-facing document upload workflow is not yet available.
-- The application currently exposes a FastAPI backend; the Streamlit user interface is not yet implemented.
+- Organization isolation is implemented at the application and SQL query level; PostgreSQL Row-Level Security (RLS) is not enabled.
+- Company self-registration and organization onboarding are not yet implemented.
+- Admin user-management endpoints are not yet implemented.
+- The application currently exposes a FastAPI backend; a separate frontend is not yet implemented.
+- If database deletion succeeds but filesystem deletion fails, the error is logged, but automatic retry and orphaned-file cleanup are not yet implemented.
 - Retrieval quality and security evaluation metrics have not yet been implemented.
 - The application requires a running local Ollama service for embedding generation and answer generation.
 
@@ -471,7 +549,18 @@ The following improvements are planned as future development work.
 
 ### MVP v0.1 — Remaining Work
 
-- Minimal Streamlit user interface.
+- Company registration and organization onboarding.
+- Configuration toggle for enabling or disabling public company registration.
+- Organization-level document quotas and registration attempt throttling.
+- Admin user management:
+  - Create users.
+  - Assign Employee and Risk Analyst roles.
+  - Deactivate accounts.
+  - Reset temporary passwords.
+- `/auth/me` endpoint for retrieving the authenticated user's profile and organization.
+- Password change workflow for users with temporary passwords.
+- Login event logging and failed-login throttling.
+- Minimal frontend using Next.js, React, TypeScript, Tailwind CSS, and shadcn/ui.
 - Evaluation dataset containing approximately 20–30 questions.
 - Retrieval evaluation using:
   - Hit@K
@@ -487,7 +576,8 @@ The following improvements are planned as future development work.
 - Audit logging for user queries and document access.
 - Prompt injection testing.
 - More advanced RAG evaluation, potentially using Ragas.
-- Improved document ingestion and upload management.
+- Improved document lifecycle management and storage cleanup.
+- Additional production-oriented security and operational improvements.
 
 ## License
 
